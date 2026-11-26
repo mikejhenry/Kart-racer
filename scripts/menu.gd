@@ -15,6 +15,12 @@ const UiTheme := preload("res://scripts/ui_theme.gd")
 const MUTED := UiTheme.MUTED
 const ACCENT := Color("#FF7468")      ## Highlights (your best, your row) on dark
 const WARN := UiTheme.WARN
+const TILT_HELP := {
+	"tap": "Tap anywhere, then choose Allow when asked about motion access.",
+	"denied": "Motion access was blocked. On iPhone: close this tab, open the game again and choose Allow. Or Settings > Apps > Safari > Advanced > Website Data, remove this site, and reload.",
+	"insecure": "Tilt needs the https:// address of the game.",
+	"none": "No motion data from this device yet.",
+}
 const GHOST_NAMES := {"mine": "Your best run", "record": "World record", "off": "No ghost"}
 
 var _camera: Camera3D
@@ -536,10 +542,7 @@ func _update_tilt_meter() -> void:
 	marker.position.x = (meter.size.x - marker.size.x) * (steer + 1.0) / 2.0
 	var angle := GameInput.tilt_angle()
 	if is_nan(angle):
-		if GameInput.tilt_needs_permission():
-			reading.text = "Tap the screen, then choose Allow for motion access."
-		else:
-			reading.text = "No motion data from this device yet."
+		reading.text = TILT_HELP.get(GameInput.tilt_status(), TILT_HELP.none)
 	elif absf(steer) < 0.01:
 		reading.text = "Straight"
 	else:

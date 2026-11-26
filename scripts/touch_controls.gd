@@ -15,6 +15,9 @@ var show_item := true   ## Hidden in time trials, which have no items
 var kart                ## The player's kart, for the drift charge bar
 var _buttons := {}
 var _charge: ChargeBar
+var _tilt_live := false       ## Tilt is on and motion data is arriving
+var _tilt_check := 0.0
+var _tilt_hint: Label
 
 
 func _ready() -> void:
@@ -29,11 +32,31 @@ func _ready() -> void:
 	_charge.size = Vector2(178, 22)
 	_charge.visible = false
 	add_child(_charge)
+	_tilt_hint = Label.new()
+	_tilt_hint.label_settings = UiTheme.label_settings(26, Color.WHITE, "bold")
+	_tilt_hint.label_settings.outline_size = 8
+	_tilt_hint.label_settings.outline_color = Color(0, 0, 0, 0.75)
+	_tilt_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tilt_hint.visible = false
+	add_child(_tilt_hint)
 	get_viewport().size_changed.connect(_layout)
 	_layout()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	# If tilt is on but the phone isn't sending motion data (e.g. an iPhone
+	# still waiting for permission), keep the arrow buttons so you can drive.
+	_tilt_check -= delta
+	if _tilt_check <= 0.0:
+		_tilt_check = 0.5
+		var status := GameInput.tilt_status() if Game.tilt_enabled else "ok"
+		var live := Game.tilt_enabled and status == "ok"
+		var hint: String = {"tap": "Tap to allow tilt steering", "denied": "Motion access blocked - using buttons"}.get(status, "")
+		_tilt_hint.text = hint
+		_tilt_hint.visible = hint != ""
+		if live != _tilt_live:
+			_tilt_live = live
+			_layout()
 	var on: bool = kart != null and is_instance_valid(kart) and kart.drifting
 	_charge.visible = on
 	if on:
@@ -75,10 +98,11 @@ func _layout() -> void:
 	var brake_x := drift_x - 22 - (130 + 22 if show_item else 0) - 118
 	_buttons["brake"].position = Vector2(brake_x, bottom - 118)
 	_charge.position = Vector2(drift_x + (185 - _charge.size.x) * 0.5, bottom - 185 - 22 - 16)
+	_tilt_hint.position = Vector2(m, bottom - 163 - 56)
 	# With tilt steering, the arrows go away and brake moves to the left thumb.
-	_buttons["steer_left"].visible = not Game.tilt_enabled
-	_buttons["steer_right"].visible = not Game.tilt_enabled
-	if Game.tilt_enabled:
+	_buttons["steer_left"].visible = not _tilt_live
+	_buttons["steer_right"].visible = not _tilt_live
+	if _tilt_live:
 		_buttons["brake"].position = Vector2(m, bottom - 118)
 
 

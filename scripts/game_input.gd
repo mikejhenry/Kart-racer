@@ -11,13 +11,25 @@ var low_quality := false
 
 ## Browser side of tilt steering. Listens to the phone's orientation sensor
 ## and works out how far the screen is rolled, like a steering wheel, for
-## whichever way the phone is turned. iPhones only share motion data after
-## the player allows it, and the request has to happen during a tap, so the
-## next tap after turning tilt on asks for permission.
+## whichever way the phone is turned.
+##
+## iPhones and iPads (Safari, and Chrome/Firefox there too, which all use
+## Safari's engine) only share motion data after the player allows it, and
+## DeviceOrientationEvent.requestPermission() only works when called inside
+## the browser's own handling of a tap. Godot buttons react a frame later,
+## outside that, so instead a page-level listener asks on the next tap
+## (touchend / pointerup / click) once tilt is wanted. If the request fails
+## for any reason other than the player choosing "Don't Allow", it tries
+## again on the next tap. The permission has to be granted again after each
+## page load.
 const TILT_JS := """
 (function () {
   if (window.kartTilt) return;
-  var t = window.kartTilt = { x: 0, ok: false, wanted: false, asked: false, perm: '' };
+  var t = window.kartTilt = { x: 0, ok: false, wanted: false, busy: false, perm: '', err: '', events: 0 };
+  var needsPerm = typeof DeviceOrientationEvent !== 'undefined' &&
+      typeof DeviceOrientationEvent.requestPermission === 'function';
+  t.needsPerm = needsPerm;
+  t.secure = window.isSecureContext !== false;
   window.addEventListener('deviceorientation', function (e) {
     if (e.beta === null || e.gamma === null) return;
     var r = Math.PI / 180, b = e.beta * r, g = e.gamma * r;
@@ -26,18 +38,27 @@ const TILT_JS := """
     var a = angle * r;
     t.x = Math.sin(g) * Math.cos(b) * Math.cos(a) + Math.sin(b) * Math.sin(a);
     t.ok = true;
-  });
+    t.events++;
+  }, true);
   function ask() {
-    if (!t.wanted || t.asked) return;
-    if (typeof DeviceOrientationEvent === 'undefined' ||
-        typeof DeviceOrientationEvent.requestPermission !== 'function') return;
-    t.asked = true;
-    DeviceOrientationEvent.requestPermission()
-      .then(function (s) { t.perm = s; })
-      .catch(function () { t.perm = 'denied'; });
+    if (!t.wanted || t.busy || !needsPerm || t.perm === 'granted' || t.perm === 'denied') return;
+    t.busy = true;
+    var p;
+    try {
+      p = DeviceOrientationEvent.requestPermission();
+    } catch (e) {
+      t.err = String(e && e.message || e); t.busy = false; return;
+    }
+    Promise.resolve(p).then(function (s) {
+      t.perm = s; t.err = ''; t.busy = false;
+    }, function (e) {
+      // Not a "Don't Allow": e.g. the tap didn't count as a user gesture.
+      t.err = String(e && e.message || e); t.busy = false;
+    });
   }
-  document.addEventListener('touchend', ask, true);
-  document.addEventListener('click', ask, true);
+  ['touchend', 'pointerup', 'click'].forEach(function (name) {
+    window.addEventListener(name, ask, true);
+  });
 })();
 """
 const TILT_DEADZONE := 2.0   ## Degrees around level that count as straight
@@ -70,14 +91,25 @@ func _enter_tree() -> void:
 
 func set_tilt_wanted(on: bool) -> void:
 	if _web_tilt:
-		JavaScriptBridge.eval("window.kartTilt.wanted = %s; window.kartTilt.asked = false;" % ("true" if on else "false"), true)
+		JavaScriptBridge.eval("window.kartTilt.wanted = %s;" % ("true" if on else "false"), true)
 
 
 ## True on iPhone/iPad browsers, where the player must allow motion access.
 func tilt_needs_permission() -> bool:
+	return tilt_status() in ["tap", "denied"]
+
+
+## Why tilt isn't giving data (or "ok"):
+##   "ok"        motion data is arriving
+##   "tap"       iPhone/iPad: waiting for a tap to ask for permission
+##   "denied"    iPhone/iPad: the player chose Don't Allow
+##   "insecure"  the page isn't on https, so browsers block the sensor
+##   "none"      no data (no sensor, or not arrived yet)
+func tilt_status() -> String:
 	if not _web_tilt:
-		return false
-	return bool(JavaScriptBridge.eval("typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function' && window.kartTilt.perm !== 'granted'", true))
+		return "ok" if Input.get_gravity().length() > 0.5 else "none"
+	var st = JavaScriptBridge.eval("(function(t){ if (t.ok) return 'ok'; if (!t.secure) return 'insecure'; if (t.needsPerm && t.perm === 'denied') return 'denied'; if (t.needsPerm && t.perm !== 'granted') return 'tap'; return 'none'; })(window.kartTilt)", true)
+	return str(st) if st != null else "none"
 
 
 ## How far the screen is rolled, in degrees (right is positive), or NAN if
